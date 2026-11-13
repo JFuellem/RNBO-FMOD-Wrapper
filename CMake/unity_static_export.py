@@ -102,6 +102,14 @@ def _unity_build_header(legacy_factory: bool) -> str:
         #define RNBO_NO_JUCE
         #endif
 
+        #ifndef DR_WAV_NO_STDIO
+        #define DR_WAV_NO_STDIO
+        #endif
+
+        #ifndef DR_MP3_NO_STDIO
+        #define DR_MP3_NO_STDIO
+        #endif
+
         {legacy}"""
     )
 
@@ -113,6 +121,7 @@ def _runtime_readme() -> str:
 
         Required once under `Assets/`, alongside `FMOD_unity_inc/`.
         RNBO version must match all plugin exports.
+        Requires C++ exceptions; RTTI is optional.
         Dynamically loaded RNBO externals are unsupported.
         """
     )

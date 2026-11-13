@@ -103,11 +103,11 @@ extern "C" {
             continue;
         
         const char *name = obj.getParameterName(i);
-        if(std::char_traits<char>::compare(name, "Name", 4) == 0)
+        if(strncmp(name, "Name", 4) == 0)
         {
             // Reserved by legacy exports.
         }
-        else if (std::char_traits<char>::compare(name, "Sys_tail", 8) == 0)
+        else if (strncmp(name, "Sys_tail", 8) == 0)
         {
             FMOD_RNBO_@PLUGIN_NAME@_UserData.tailLength = obj.getParameterValue(i);
         }
@@ -450,4 +450,3 @@ FMOD_RESULT F_CALLBACK FMOD_RNBO_@PLUGIN_NAME@_sys_mix(FMOD_DSP_STATE * /*state*
 {
     return FMOD_OK;
 }
-
