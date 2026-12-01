@@ -99,10 +99,11 @@ extern "C" {
     for(;i<n;i++)
     {
         const char *id = obj.getParameterId(i);
-        if (strstr(id, "/") != nullptr)
-            continue;
-        
         const char *name = obj.getParameterName(i);
+        
+        if (strchr(id, '/') != nullptr && strcmp(id, name) != 0)
+            continue;
+
         if(strncmp(name, "Name", 4) == 0)
         {
             // Reserved by legacy exports.
