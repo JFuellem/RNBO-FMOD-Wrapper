@@ -2,6 +2,9 @@ cmake_minimum_required(VERSION 3.10.0)
 
 if(APPLE)
     set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "" FORCE)
+    if(NOT CMAKE_OSX_DEPLOYMENT_TARGET)
+        set(CMAKE_OSX_DEPLOYMENT_TARGET "13.0" CACHE STRING "Minimum macOS deployment version" FORCE)
+    endif()
 endif()
 
 set(CMAKE_CXX_STANDARD 20)
