@@ -1,6 +1,7 @@
-#include <stdio.h>
-
-#include <string.h>
+#include <algorithm>
+#include <cstdio>
+#include <cstring>
+#include <mutex>
 
 #if defined(__EMSCRIPTEN__)
 #include <emscripten.h>
@@ -25,40 +26,47 @@ extern "C" {
 #endif
 }
 
-FMOD_RESULT F_CALLBACK FMOD_RNBO_@PLUGIN_NAME@_dspcreate (FMOD_DSP_STATE *dsp_state);
-FMOD_RESULT F_CALLBACK FMOD_RNBO_@PLUGIN_NAME@_dsprelease (FMOD_DSP_STATE *dsp_state);
-FMOD_RESULT F_CALLBACK FMOD_RNBO_@PLUGIN_NAME@_dspreset (FMOD_DSP_STATE *dsp_state);
-FMOD_RESULT F_CALLBACK FMOD_RNBO_@PLUGIN_NAME@_dspprocess (FMOD_DSP_STATE *dsp_state, unsigned int length, const FMOD_DSP_BUFFER_ARRAY *inbufferarray, FMOD_DSP_BUFFER_ARRAY *outbufferarray, FMOD_BOOL inputsidle, FMOD_DSP_PROCESS_OPERATION op);
-FMOD_RESULT F_CALLBACK FMOD_RNBO_@PLUGIN_NAME@_dspsetparamfloat (FMOD_DSP_STATE *dsp_state, int index, float value);
-FMOD_RESULT F_CALLBACK FMOD_RNBO_@PLUGIN_NAME@_dspgetparamfloat (FMOD_DSP_STATE *dsp_state, int index, float *value, char *valuestr);
+FMOD_RESULT F_CALLBACK FMOD_RNBO_@PLUGIN_NAME@_dspcreate(FMOD_DSP_STATE *dsp_state);
+FMOD_RESULT F_CALLBACK FMOD_RNBO_@PLUGIN_NAME@_dsprelease(FMOD_DSP_STATE *dsp_state);
+FMOD_RESULT F_CALLBACK FMOD_RNBO_@PLUGIN_NAME@_dspreset(FMOD_DSP_STATE *dsp_state);
+FMOD_RESULT F_CALLBACK FMOD_RNBO_@PLUGIN_NAME@_dspprocess(FMOD_DSP_STATE *dsp_state, unsigned int length, const FMOD_DSP_BUFFER_ARRAY *inbufferarray, FMOD_DSP_BUFFER_ARRAY *outbufferarray, FMOD_BOOL inputsidle, FMOD_DSP_PROCESS_OPERATION op);
+FMOD_RESULT F_CALLBACK FMOD_RNBO_@PLUGIN_NAME@_dspsetparamfloat(FMOD_DSP_STATE *dsp_state, int index, float value);
+FMOD_RESULT F_CALLBACK FMOD_RNBO_@PLUGIN_NAME@_dspgetparamfloat(FMOD_DSP_STATE *dsp_state, int index, float *value, char *valuestr);
 FMOD_RESULT F_CALLBACK FMOD_RNBO_@PLUGIN_NAME@_dspsetparamdata(FMOD_DSP_STATE *dsp_state, int index, void *data, unsigned int length);
 FMOD_RESULT F_CALLBACK FMOD_RNBO_@PLUGIN_NAME@_dspgetparamdata(FMOD_DSP_STATE * /*dsp_state*/, int index, void ** /*value*/, unsigned int * /*length*/, char * /*valuestr*/);
-FMOD_RESULT F_CALLBACK FMOD_RNBO_@PLUGIN_NAME@_sys_register (FMOD_DSP_STATE *dsp_state);
-FMOD_RESULT F_CALLBACK FMOD_RNBO_@PLUGIN_NAME@_sys_deregister (FMOD_DSP_STATE *dsp_state);
-FMOD_RESULT F_CALLBACK FMOD_RNBO_@PLUGIN_NAME@_sys_mix (FMOD_DSP_STATE *dsp_state, int stage);
+FMOD_RESULT F_CALLBACK FMOD_RNBO_@PLUGIN_NAME@_sys_register(FMOD_DSP_STATE *dsp_state);
+FMOD_RESULT F_CALLBACK FMOD_RNBO_@PLUGIN_NAME@_sys_deregister(FMOD_DSP_STATE *dsp_state);
+FMOD_RESULT F_CALLBACK FMOD_RNBO_@PLUGIN_NAME@_sys_mix(FMOD_DSP_STATE *dsp_state, int stage);
 
 static FMOD_DSP_PARAMETER_DESC FMOD_RNBO_@PLUGIN_NAME@_Parameters[MAX_RNBO_PARAMETERS];
 static bool FMOD_RNBO_@PLUGIN_NAME@_Running = false;
+static std::once_flag FMOD_RNBO_@PLUGIN_NAME@_InitOnce;
+
 struct FMOD_RNBO_@PLUGIN_NAME@_UserDataStruct
 {
-    size_t attributesIndex;
-    float tailLength;
-    bool isInstrument;
-    uint32_t attributeBitmap;
-    bool multiChannelExtendable;
-    size_t indexMap[MAX_RNBO_PARAMETERS];
-    std::vector<size_t> dataRefIndices;
+    size_t attributesIndex = static_cast<size_t>(-1);
+    size_t numFloatParameters = 0;
+    size_t firstDataRefParamIndex = 0;
+    size_t numDataRefParams = 0;
+    float tailLength = 0.0f;
+    bool isInstrument = true;
+    uint32_t attributeBitmap = 0;
+    bool multiChannelExtendable = false;
+    RNBO::Index numInputChannels = 0;
+    RNBO::Index numOutputChannels = 0;
+    size_t indexMap[MAX_RNBO_PARAMETERS] = {};
 };
+
 static FMOD_RNBO_@PLUGIN_NAME@_UserDataStruct FMOD_RNBO_@PLUGIN_NAME@_UserData;
 FMOD_DSP_PARAMETER_DESC *FMOD_RNBO_@PLUGIN_NAME@_DSPParam[MAX_RNBO_PARAMETERS] = {};
 
 FMOD_DSP_DESCRIPTION FMOD_RNBO_@PLUGIN_NAME@_Desc =
 {
     FMOD_PLUGIN_SDK_VERSION,
-    "@PLUGIN_NAME@", //name
-    0x00010000, //plugin version
-    0, //inbuffer
-    0, //outbuffer
+    "@PLUGIN_NAME@",
+    0x00010000,
+    0,
+    0,
     FMOD_RNBO_@PLUGIN_NAME@_dspcreate,
     FMOD_RNBO_@PLUGIN_NAME@_dsprelease,
     FMOD_RNBO_@PLUGIN_NAME@_dspreset,
@@ -67,20 +75,134 @@ FMOD_DSP_DESCRIPTION FMOD_RNBO_@PLUGIN_NAME@_Desc =
     0,
     MAX_RNBO_PARAMETERS,
     FMOD_RNBO_@PLUGIN_NAME@_DSPParam,
-    FMOD_RNBO_@PLUGIN_NAME@_dspsetparamfloat, //setfloat
-    0, //setint
-    0, //setbool
-    FMOD_RNBO_@PLUGIN_NAME@_dspsetparamdata, //setdata
-    FMOD_RNBO_@PLUGIN_NAME@_dspgetparamfloat, //getfloat
-    0, //getint
-    0, //getbool
-    FMOD_RNBO_@PLUGIN_NAME@_dspgetparamdata, //getdata
+    FMOD_RNBO_@PLUGIN_NAME@_dspsetparamfloat,
     0,
-    0, //userdata
+    0,
+    FMOD_RNBO_@PLUGIN_NAME@_dspsetparamdata,
+    FMOD_RNBO_@PLUGIN_NAME@_dspgetparamfloat,
+    0,
+    0,
+    FMOD_RNBO_@PLUGIN_NAME@_dspgetparamdata,
+    0,
+    0,
     FMOD_RNBO_@PLUGIN_NAME@_sys_register,
     FMOD_RNBO_@PLUGIN_NAME@_sys_deregister,
     FMOD_RNBO_@PLUGIN_NAME@_sys_mix
 };
+
+static bool FMOD_RNBO_@PLUGIN_NAME@_IsInternalGenParameter(RNBO::ParameterIndex paramIndex)
+{
+    switch (paramIndex)
+    {
+@RNBO_FMOD_GEN_PARAM_CASES@        default: return false;
+    }
+}
+
+static void FMOD_RNBO_@PLUGIN_NAME@_InitializeDescriptor()
+{
+    auto& userData = FMOD_RNBO_@PLUGIN_NAME@_UserData;
+    userData.attributesIndex = static_cast<size_t>(-1);
+    userData.tailLength = 0.0f;
+
+@RNBO_FMOD_FACTORY_GETDSP_ALLOC@
+    RNBO::CoreObject obj(std::move(patcherInterfacePtr));
+
+    const RNBO::ParameterIndex totalParameters = obj.getNumParameters();
+    int finalParameters = 0;
+
+    for (RNBO::ParameterIndex paramIndex = 0; paramIndex < totalParameters && finalParameters < MAX_RNBO_PARAMETERS; ++paramIndex)
+    {
+        if (FMOD_RNBO_@PLUGIN_NAME@_IsInternalGenParameter(paramIndex))
+            continue;
+
+        const char* id = obj.getParameterId(paramIndex);
+        const char* name = obj.getParameterName(paramIndex);
+
+        if (std::strchr(id, '/') != nullptr && std::strcmp(id, name) != 0)
+            continue;
+
+        if (std::strncmp(name, "Name", 4) == 0)
+        {
+            // Reserved by legacy exports.
+        }
+        else if (std::strncmp(name, "Sys_tail", 8) == 0)
+        {
+            userData.tailLength = static_cast<float>(obj.getParameterValue(paramIndex));
+        }
+        else
+        {
+            RNBO::ParameterInfo info;
+            obj.getParameterInfo(paramIndex, &info);
+            FMOD_RNBO_@PLUGIN_NAME@_DSPParam[finalParameters] = &FMOD_RNBO_@PLUGIN_NAME@_Parameters[finalParameters];
+            userData.indexMap[finalParameters] = paramIndex;
+            FMOD_DSP_INIT_PARAMDESC_FLOAT(
+                FMOD_RNBO_@PLUGIN_NAME@_Parameters[finalParameters],
+                name,
+                info.unit,
+                "The RNBO param:",
+                static_cast<float>(info.min),
+                static_cast<float>(info.max),
+                static_cast<float>(info.initialValue));
+            FMOD_RNBO_@PLUGIN_NAME@_Parameters[finalParameters].floatdesc.mapping.type = FMOD_DSP_PARAMETER_FLOAT_MAPPING_TYPE_LINEAR;
+            ++finalParameters;
+        }
+    }
+
+    userData.numFloatParameters = static_cast<size_t>(finalParameters);
+    userData.firstDataRefParamIndex = static_cast<size_t>(finalParameters);
+
+    const size_t totalDataRefs = GetNumExternalDataRefs(obj);
+    size_t registeredDataRefs = 0;
+    for (size_t dataRefIndex = 0; dataRefIndex < totalDataRefs && finalParameters < MAX_RNBO_PARAMETERS; ++dataRefIndex)
+    {
+        const char* dataRefId = GetExternalDataId(obj, dataRefIndex);
+        if (!dataRefId)
+            continue;
+
+        FMOD_RNBO_@PLUGIN_NAME@_DSPParam[finalParameters] = &FMOD_RNBO_@PLUGIN_NAME@_Parameters[finalParameters];
+        FMOD_DSP_INIT_PARAMDESC_DATA(
+            FMOD_RNBO_@PLUGIN_NAME@_Parameters[finalParameters],
+            dataRefId,
+            "",
+            "",
+            FMOD_DSP_PARAMETER_DATA_TYPE_USER);
+        ++finalParameters;
+        ++registeredDataRefs;
+    }
+    userData.numDataRefParams = registeredDataRefs;
+
+    userData.attributeBitmap = GetRNBOSystemAttributeBitmap(obj);
+    if (userData.attributeBitmap != 0 && finalParameters < MAX_RNBO_PARAMETERS)
+    {
+        FMOD_RNBO_@PLUGIN_NAME@_DSPParam[finalParameters] = &FMOD_RNBO_@PLUGIN_NAME@_Parameters[finalParameters];
+        FMOD_DSP_INIT_PARAMDESC_DATA(
+            FMOD_RNBO_@PLUGIN_NAME@_Parameters[finalParameters],
+            "3D Attributes",
+            "",
+            "",
+            FMOD_DSP_PARAMETER_DATA_TYPE_3DATTRIBUTES);
+        userData.attributesIndex = static_cast<size_t>(finalParameters);
+        ++finalParameters;
+    }
+
+    userData.numInputChannels = obj.getNumInputChannels();
+    userData.numOutputChannels = obj.getNumOutputChannels();
+    userData.isInstrument = true;
+    userData.multiChannelExtendable = false;
+
+    if (userData.numInputChannels > 0)
+    {
+        FMOD_RNBO_@PLUGIN_NAME@_Desc.numinputbuffers = 1;
+        userData.isInstrument = false;
+        userData.multiChannelExtendable = (userData.numInputChannels == 1 && userData.numOutputChannels == 1);
+    }
+
+    if (userData.numOutputChannels > 0)
+        FMOD_RNBO_@PLUGIN_NAME@_Desc.numoutputbuffers = 1;
+
+    FMOD_RNBO_@PLUGIN_NAME@_Desc.userdata = &userData;
+    FMOD_RNBO_@PLUGIN_NAME@_Desc.numparameters = finalParameters;
+}
 
 extern "C" {
 #if defined(__EMSCRIPTEN__) || defined(RNBO_STATIC_BUILD)
@@ -89,84 +211,9 @@ extern "C" {
     F_EXPORT FMOD_DSP_DESCRIPTION* F_CALL FMODGetDSPDescription()
 #endif
 {
-    FMOD_RNBO_@PLUGIN_NAME@_UserData.dataRefIndices.clear();
-@RNBO_FMOD_FACTORY_GETDSP_ALLOC@
-    RNBO::CoreObject obj(std::move(patcherInterfacePtr));
-    
-    int n = (int)(obj.getNumParameters());
-    int finalParameters = 0;
-    RNBO::ParameterIndex i = 0;
-    for(;i<n;i++)
-    {
-        const char *id = obj.getParameterId(i);
-        const char *name = obj.getParameterName(i);
-        
-        if (strchr(id, '/') != nullptr && strcmp(id, name) != 0)
-            continue;
-
-        if(strncmp(name, "Name", 4) == 0)
-        {
-            // Reserved by legacy exports.
-        }
-        else if (strncmp(name, "Sys_tail", 8) == 0)
-        {
-            FMOD_RNBO_@PLUGIN_NAME@_UserData.tailLength = obj.getParameterValue(i);
-        }
-        else
-        {
-            RNBO::ParameterInfo info;
-            obj.getParameterInfo(i, &info);
-            FMOD_RNBO_@PLUGIN_NAME@_DSPParam[finalParameters] = &FMOD_RNBO_@PLUGIN_NAME@_Parameters[finalParameters];
-            FMOD_RNBO_@PLUGIN_NAME@_UserData.indexMap[finalParameters] = i;
-            FMOD_DSP_INIT_PARAMDESC_FLOAT(FMOD_RNBO_@PLUGIN_NAME@_Parameters[finalParameters], name, info.unit, "The RNBO param:" , info.min, info.max , info.initialValue);
-            FMOD_RNBO_@PLUGIN_NAME@_Parameters[finalParameters].floatdesc.mapping.type = FMOD_DSP_PARAMETER_FLOAT_MAPPING_TYPE_LINEAR;
-            finalParameters++;
-        }
-    }
-
-    if(obj.getNumExternalDataRefs() > 0)
-    {
-        size_t nDataRefs = obj.getNumExternalDataRefs();
-        for(size_t i = 0; i < nDataRefs; i++)
-        {
-            FMOD_RNBO_@PLUGIN_NAME@_DSPParam[finalParameters] = &FMOD_RNBO_@PLUGIN_NAME@_Parameters[finalParameters];
-            const char* dataRefId = obj.getExternalDataId(static_cast<int>(i));
-            FMOD_DSP_INIT_PARAMDESC_DATA(FMOD_RNBO_@PLUGIN_NAME@_Parameters[finalParameters],dataRefId,"","", FMOD_DSP_PARAMETER_DATA_TYPE_USER);
-            
-            FMOD_RNBO_@PLUGIN_NAME@_UserData.dataRefIndices.push_back(finalParameters);
-            
-            finalParameters++;
-        }
-    }
-    
-    if(CheckAnyRNBOSystemTag(obj))
-    {
-        FMOD_RNBO_@PLUGIN_NAME@_DSPParam[finalParameters] = &FMOD_RNBO_@PLUGIN_NAME@_Parameters[finalParameters];
-        FMOD_DSP_INIT_PARAMDESC_DATA(FMOD_RNBO_@PLUGIN_NAME@_Parameters[finalParameters],"3D Attributes","","", FMOD_DSP_PARAMETER_DATA_TYPE_3DATTRIBUTES);
-        
-        FMOD_RNBO_@PLUGIN_NAME@_UserData.attributesIndex = finalParameters;
-        
-        finalParameters++;
-    }
-    
-    FMOD_RNBO_@PLUGIN_NAME@_UserData.isInstrument = true;
-    
-    if(obj.getNumInputChannels() > 0)
-    {
-        FMOD_RNBO_@PLUGIN_NAME@_Desc.numinputbuffers = 1;
-        FMOD_RNBO_@PLUGIN_NAME@_UserData.isInstrument = false;
-        FMOD_RNBO_@PLUGIN_NAME@_UserData.multiChannelExtendable = obj.getNumInputChannels() == 1 && obj.getNumOutputChannels() == 1;
-    }
-    
-    if(obj.getNumOutputChannels() > 0)
-        FMOD_RNBO_@PLUGIN_NAME@_Desc.numoutputbuffers = 1;
-    
-    FMOD_RNBO_@PLUGIN_NAME@_Desc.userdata = &FMOD_RNBO_@PLUGIN_NAME@_UserData;
-    FMOD_RNBO_@PLUGIN_NAME@_Desc.numparameters = finalParameters;
-    
+    std::call_once(FMOD_RNBO_@PLUGIN_NAME@_InitOnce, FMOD_RNBO_@PLUGIN_NAME@_InitializeDescriptor);
     return &FMOD_RNBO_@PLUGIN_NAME@_Desc;
 }
-
 }
 
 FMOD_RESULT F_CALLBACK FMOD_RNBO_@PLUGIN_NAME@_dspcreate(FMOD_DSP_STATE *dsp_state)
@@ -176,31 +223,40 @@ FMOD_RESULT F_CALLBACK FMOD_RNBO_@PLUGIN_NAME@_dspcreate(FMOD_DSP_STATE *dsp_sta
     {
         return FMOD_ERR_MEMORY;
     }
-    
+
     RNBOWrapper *state = new (dsp_state->plugindata) RNBOWrapper();
-    
-    void* rawData;
-    FMOD_DSP_GETUSERDATA(dsp_state, &rawData);
-    state->tailLength = ((FMOD_RNBO_@PLUGIN_NAME@_UserDataStruct*)rawData)->tailLength;
-    state->isInstrument = ((FMOD_RNBO_@PLUGIN_NAME@_UserDataStruct*)rawData)->isInstrument;
-    state->multiChannelExpandable = ((FMOD_RNBO_@PLUGIN_NAME@_UserDataStruct*)rawData)->multiChannelExtendable;
-    FMOD_DSP_GETSAMPLERATE(dsp_state, &state->sampleRate);
-    
-    state->Init(@RNBO_FACTORY_CLASS@FactoryFunction);
-    
+
+    const auto& userData = FMOD_RNBO_@PLUGIN_NAME@_UserData;
+    state->tailLength = userData.tailLength;
+    state->isInstrument = userData.isInstrument;
+    state->multiChannelExpandable = userData.multiChannelExtendable;
+
+    if (dsp_state->functions && dsp_state->functions->getsamplerate) {
+        FMOD_DSP_GETSAMPLERATE(dsp_state, &state->sampleRate);
+    }
+
+    unsigned int initialBlockSize = 1024u;
+    if (dsp_state->functions && dsp_state->functions->getblocksize) {
+        FMOD_DSP_GETBLOCKSIZE(dsp_state, &initialBlockSize);
+    }
+
+    state->Init(@RNBO_FACTORY_CLASS@FactoryFunction, initialBlockSize);
+
     return FMOD_OK;
 }
 
 FMOD_RESULT F_CALLBACK FMOD_RNBO_@PLUGIN_NAME@_dsprelease(FMOD_DSP_STATE *dsp_state)
 {
     RNBOWrapper *state = (RNBOWrapper *)dsp_state->plugindata;
-    FMOD_DSP_LOG(dsp_state, FMOD_DEBUG_LEVEL_LOG, "Release","%x", state);
-    
+    if (dsp_state->functions && dsp_state->functions->log) {
+        FMOD_DSP_LOG(dsp_state, FMOD_DEBUG_LEVEL_LOG, "Release", "%p", static_cast<void*>(state));
+    }
+
     if (state) {
         state->Reset();
         state->~RNBOWrapper();
     }
-    
+
     FMOD_DSP_FREE(dsp_state, state);
     return FMOD_OK;
 }
@@ -208,115 +264,184 @@ FMOD_RESULT F_CALLBACK FMOD_RNBO_@PLUGIN_NAME@_dsprelease(FMOD_DSP_STATE *dsp_st
 FMOD_RESULT F_CALLBACK FMOD_RNBO_@PLUGIN_NAME@_dspprocess(FMOD_DSP_STATE *dsp_state, unsigned int length, const FMOD_DSP_BUFFER_ARRAY *inbufferarray, FMOD_DSP_BUFFER_ARRAY *outbufferarray, FMOD_BOOL inputsidle, FMOD_DSP_PROCESS_OPERATION op)
 {
     RNBOWrapper *state = (RNBOWrapper *)dsp_state->plugindata;
-    
-    auto numChans = state->rnboObj[0]->getNumOutputChannels();
-    auto numInChans = state->rnboObj[0]->getNumInputChannels();
-    
-    if(op == FMOD_DSP_PROCESS_QUERY)
+    const auto& userData = FMOD_RNBO_@PLUGIN_NAME@_UserData;
+    const size_t numOutChans = static_cast<size_t>(userData.numOutputChannels);
+    const size_t numInChans = static_cast<size_t>(userData.numInputChannels);
+
+    if (op == FMOD_DSP_PROCESS_QUERY)
     {
         state->inputsIdle = inputsidle;
-        
+
         if (!outbufferarray)
             return FMOD_ERR_DSP_DONTPROCESS;
-        
-        if(numInChans > 1)
-            if (inbufferarray->buffernumchannels[0] != (int)numInChans)
+
+        if (numInChans > 1) {
+            if (!inbufferarray || inbufferarray->buffernumchannels[0] != static_cast<int>(numInChans))
                 return FMOD_ERR_DSP_DONTPROCESS;
-        
-        if(state->multiChannelExpandable)
+        }
+
+        state->PrepareInstances(state->sampleRate, length);
+
+        if (state->multiChannelExpandable)
         {
-            auto chans = inbufferarray->buffernumchannels[0];
-            size_t processChans = std::min((size_t)chans, state->rnboObj.size());
-            
-            for(size_t i(0);i<processChans;i++)
-            {
-                while (!state->rnboObj[i]->prepareToProcess(state->sampleRate,4096)) {}
-            }
-            
-            if (chans != state->lastChannelCount)
-            {
-                state->lastChannelCount = chans;
-                
-                if(state->deInterleaveBuffer)
-                    delete[] state->deInterleaveBuffer;
-                if(state->interleaveBuffer)
-                    delete[] state->interleaveBuffer;
-                
-                state->deInterleaveBuffer = new float[length * chans];
-                state->interleaveBuffer = new float[length * chans];
-            }
-            
-            outbufferarray->speakermode = GetSpeakermode(chans);
-            outbufferarray->buffernumchannels[0] = chans;
-            
+            if (!inbufferarray || inbufferarray->buffernumchannels[0] <= 0)
+                return FMOD_ERR_DSP_DONTPROCESS;
+
+            const int requestedChans = inbufferarray->buffernumchannels[0];
+            const size_t processChans = std::min(static_cast<size_t>(requestedChans), static_cast<size_t>(MAX_CHANS));
+
+            state->EnsureChannelInstances(processChans, userData.attributeBitmap);
+            state->EnsureProcessBuffers(processChans, processChans, length);
+
+            outbufferarray->speakermode = GetSpeakermode(requestedChans);
+            outbufferarray->buffernumchannels[0] = requestedChans;
         }
         else
         {
-            outbufferarray->speakermode = GetSpeakermode(numChans);
-            outbufferarray->buffernumchannels[0] = (int)numChans;
-            while (!state->rnboObj[0]->prepareToProcess(state->sampleRate,4096)) {}
+            state->EnsureProcessBuffers(numInChans, numOutChans, length);
+            outbufferarray->speakermode = GetSpeakermode(userData.numOutputChannels);
+            outbufferarray->buffernumchannels[0] = static_cast<int>(numOutChans);
         }
-        
-        
-        if(inputsidle != state->lastIdleState)
+
+        if (inputsidle != state->lastIdleState)
         {
             state->timeStore = state->rnboObj[0]->getCurrentTime();
             state->shouldGoIdle = false;
         }
-        
-        if(inputsidle && state->shouldGoIdle)
+        state->lastIdleState = inputsidle;
+
+        if (inputsidle && state->shouldGoIdle)
             return FMOD_ERR_DSP_DONTPROCESS;
-        
-        state->lastIdleState =  inputsidle;
-        
+
         return FMOD_OK;
     }
 
-    if(state->multiChannelExpandable)
+    if (length == 0)
+        return FMOD_OK;
+
+    state->PrepareInstances(state->sampleRate, length);
+
+    size_t activeOutputChannels = numOutChans;
+
+    if (state->multiChannelExpandable)
     {
-        auto chans = inbufferarray->buffernumchannels[0];
-        size_t processChans = std::min((size_t)chans, state->rnboObj.size());
-        for(size_t i(0);i<length;i++)
+        const size_t totalChans = static_cast<size_t>(inbufferarray[0].buffernumchannels[0]);
+        const size_t processChans = std::min(totalChans, static_cast<size_t>(MAX_CHANS));
+        activeOutputChannels = totalChans;
+
+        state->EnsureChannelInstances(processChans, userData.attributeBitmap);
+        state->EnsureProcessBuffers(processChans, processChans, length);
+
+        const float* interleavedIn = inbufferarray[0].buffers[0];
+        float* interleavedOut = outbufferarray[0].buffers[0];
+
+        if (totalChans == 1 && processChans == 1 && sizeof(RNBO::SampleValue) == sizeof(float))
         {
-            for(size_t c(0);c<chans;c++)
+            const RNBO::SampleValue* directIn = reinterpret_cast<const RNBO::SampleValue*>(interleavedIn);
+            RNBO::SampleValue* directOut = reinterpret_cast<RNBO::SampleValue*>(interleavedOut);
+            state->rnboObj[0]->process(
+                static_cast<const RNBO::SampleValue* const*>(&directIn),
+                1,
+                static_cast<RNBO::SampleValue* const*>(&directOut),
+                1,
+                length);
+        }
+        else
+        {
+            DeinterleaveToPlanar(interleavedIn, state->planarInputBuffer, totalChans, processChans, length);
+
+            for (size_t channelIndex = 0; channelIndex < processChans; ++channelIndex)
             {
-                state->deInterleaveBuffer[c*length + i] = inbufferarray[0].buffers[0][chans*i + c];
+                const RNBO::SampleValue* channelIn = state->planarInputBuffer + channelIndex * length;
+                RNBO::SampleValue* channelOut = state->planarOutputBuffer + channelIndex * length;
+                state->rnboObj[channelIndex]->process(
+                    static_cast<const RNBO::SampleValue* const*>(&channelIn),
+                    1,
+                    static_cast<RNBO::SampleValue* const*>(&channelOut),
+                    1,
+                    length);
             }
+
+            InterleaveFromPlanar(state->planarOutputBuffer, interleavedOut, processChans, totalChans, length);
         }
-        for(size_t i(0);i<processChans;i++)
-        {
-            state->rnboObj[i]->process<float*>(&state->deInterleaveBuffer[i*length], 1, &state->interleaveBuffer[i*length], 1, length);
-        }
-        if (processChans < chans) {
-            size_t processedSamples = processChans * length;
-            size_t totalSamples = chans * length;
-            memset(state->interleaveBuffer + processedSamples, 0, (totalSamples - processedSamples) * sizeof(float));
-        }
-        for(size_t c(0);c<chans;c++)
-        {
-            for(size_t i(0);i<length;i++)
-            {
-                outbufferarray[0].buffers[0][c + chans*i] = state->interleaveBuffer[c*length + i];
-            }
-        }
-        
     }
     else
     {
-        state->rnboObj[0]->process<float*>(inbufferarray[0].buffers[0], numInChans, outbufferarray[0].buffers[0], numChans, length);
+        state->EnsureProcessBuffers(numInChans, numOutChans, length);
+
+        constexpr size_t kMaxStackChannels = 32;
+        const RNBO::SampleValue* stackInputPtrs[kMaxStackChannels];
+        RNBO::SampleValue* stackOutputPtrs[kMaxStackChannels];
+
+        std::vector<const RNBO::SampleValue*> heapInputPtrs;
+        std::vector<RNBO::SampleValue*> heapOutputPtrs;
+
+        const RNBO::SampleValue** inputChannelPtrs = nullptr;
+        RNBO::SampleValue** outputChannelPtrs = nullptr;
+
+        if (numInChans > 0 && inbufferarray && inbufferarray[0].buffers && inbufferarray[0].buffers[0])
+        {
+            inputChannelPtrs = (numInChans <= kMaxStackChannels)
+                ? stackInputPtrs
+                : (heapInputPtrs.resize(numInChans), heapInputPtrs.data());
+
+            const float* interleavedIn = inbufferarray[0].buffers[0];
+            if (numInChans == 1 && sizeof(RNBO::SampleValue) == sizeof(float))
+            {
+                inputChannelPtrs[0] = reinterpret_cast<const RNBO::SampleValue*>(interleavedIn);
+            }
+            else
+            {
+                DeinterleaveToPlanar(interleavedIn, state->planarInputBuffer, numInChans, numInChans, length);
+                for (size_t channelIndex = 0; channelIndex < numInChans; ++channelIndex) {
+                    inputChannelPtrs[channelIndex] = state->planarInputBuffer + channelIndex * length;
+                }
+            }
+        }
+
+        const bool directMonoFloatOut = (numOutChans == 1 && sizeof(RNBO::SampleValue) == sizeof(float));
+        if (numOutChans > 0)
+        {
+            outputChannelPtrs = (numOutChans <= kMaxStackChannels)
+                ? stackOutputPtrs
+                : (heapOutputPtrs.resize(numOutChans), heapOutputPtrs.data());
+
+            if (directMonoFloatOut)
+            {
+                outputChannelPtrs[0] = reinterpret_cast<RNBO::SampleValue*>(outbufferarray[0].buffers[0]);
+            }
+            else
+            {
+                for (size_t channelIndex = 0; channelIndex < numOutChans; ++channelIndex) {
+                    outputChannelPtrs[channelIndex] = state->planarOutputBuffer + channelIndex * length;
+                }
+            }
+        }
+
+        state->rnboObj[0]->process(
+            static_cast<const RNBO::SampleValue* const*>(inputChannelPtrs),
+            numInChans,
+            static_cast<RNBO::SampleValue* const*>(outputChannelPtrs),
+            numOutChans,
+            length);
+
+        if (numOutChans > 0 && !directMonoFloatOut)
+        {
+            InterleaveFromPlanar(state->planarOutputBuffer, outbufferarray[0].buffers[0], numOutChans, numOutChans, length);
+        }
     }
-    
-    if(!state->isInstrument && state->inputsIdle)
+
+    if (!state->isInstrument && state->inputsIdle)
     {
-        if (state->tailLength <= 0)
+        if (state->tailLength <= 0.0f)
         {
             state->shouldGoIdle = true;
             return FMOD_OK;
         }
-            
-        if (CheckIfOutputQuiet(outbufferarray[0].buffers[0], length, numChans))
+
+        if (activeOutputChannels == 0 || CheckIfOutputQuiet(outbufferarray[0].buffers[0], length, activeOutputChannels))
         {
-            state->shouldGoIdle = (state->rnboObj[0]->getCurrentTime() - state->timeStore) > state->tailLength;
+            state->shouldGoIdle = (state->rnboObj[0]->getCurrentTime() - state->timeStore) > static_cast<RNBO::MillisecondTime>(state->tailLength);
         }
         else
         {
@@ -328,122 +453,106 @@ FMOD_RESULT F_CALLBACK FMOD_RNBO_@PLUGIN_NAME@_dspprocess(FMOD_DSP_STATE *dsp_st
 
 FMOD_RESULT F_CALLBACK FMOD_RNBO_@PLUGIN_NAME@_dspreset(FMOD_DSP_STATE *dsp_state)
 {
-    
+    RNBOWrapper *state = (RNBOWrapper *)dsp_state->plugindata;
+    if (state) {
+        state->ResetState();
+    }
     return FMOD_OK;
 }
 
 FMOD_RESULT F_CALLBACK FMOD_RNBO_@PLUGIN_NAME@_dspsetparamfloat(FMOD_DSP_STATE *dsp_state, int index, float value)
 {
-    
     RNBOWrapper *state = (RNBOWrapper *)dsp_state->plugindata;
-    
-    void* userDataPtr;
-    FMOD_DSP_GETUSERDATA(dsp_state, &userDataPtr);
-    FMOD_RNBO_@PLUGIN_NAME@_UserDataStruct *userData = static_cast<FMOD_RNBO_@PLUGIN_NAME@_UserDataStruct*>(userDataPtr);
-    
-    if(index < state->rnboObj[0]->getNumParameters())
+    const auto& userData = FMOD_RNBO_@PLUGIN_NAME@_UserData;
+
+    if (index >= 0 && static_cast<size_t>(index) < userData.numFloatParameters)
     {
+        const size_t rnboParamIndex = userData.indexMap[index];
         if (state->multiChannelExpandable) {
-            for(size_t i(0); i < state->rnboObj.size(); i++) {
-                state->rnboObj[i]->setParameterValue(userData->indexMap[index], value);
+            for (size_t instanceIndex = 0; instanceIndex < state->rnboObj.size(); ++instanceIndex) {
+                state->rnboObj[instanceIndex]->setParameterValue(rnboParamIndex, value);
             }
+        } else {
+            state->rnboObj[0]->setParameterValue(rnboParamIndex, value);
         }
-        else
-            state->rnboObj[0]->setParameterValue(userData->indexMap[index], value);
         return FMOD_OK;
     }
-    
+
     return FMOD_ERR_INVALID_PARAM;
 }
 
-FMOD_RESULT F_CALLBACK FMOD_RNBO_@PLUGIN_NAME@_dspgetparamfloat(FMOD_DSP_STATE *dsp_state, int index, float *value, char *valuestr)
+FMOD_RESULT F_CALLBACK FMOD_RNBO_@PLUGIN_NAME@_dspgetparamfloat(FMOD_DSP_STATE *dsp_state, int index, float *value, char * /*valuestr*/)
 {
     RNBOWrapper *state = (RNBOWrapper *)dsp_state->plugindata;
-    
-    void* userDataPtr;
-    FMOD_DSP_GETUSERDATA(dsp_state, &userDataPtr);
-    FMOD_RNBO_@PLUGIN_NAME@_UserDataStruct *userData = static_cast<FMOD_RNBO_@PLUGIN_NAME@_UserDataStruct*>(userDataPtr);
-    
-    if(index < state->rnboObj[0]->getNumParameters())
+    const auto& userData = FMOD_RNBO_@PLUGIN_NAME@_UserData;
+
+    if (index >= 0 && static_cast<size_t>(index) < userData.numFloatParameters)
     {
-        *value = state->rnboObj[0]->getParameterValue(userData->indexMap[index]);
+        if (value) {
+            *value = static_cast<float>(state->rnboObj[0]->getParameterValue(userData.indexMap[index]));
+        }
         return FMOD_OK;
     }
-    
+
     return FMOD_ERR_INVALID_PARAM;
 }
 
 FMOD_RESULT F_CALLBACK FMOD_RNBO_@PLUGIN_NAME@_dspsetparamdata(FMOD_DSP_STATE *dsp_state, int index, void *data, unsigned int length)
 {
-    RNBOWrapper *state = (RNBOWrapper *)dsp_state->plugindata;
-    void* userDataPtr;
-    FMOD_DSP_GETUSERDATA(dsp_state, &userDataPtr);
-    FMOD_RNBO_@PLUGIN_NAME@_UserDataStruct *userData = static_cast<FMOD_RNBO_@PLUGIN_NAME@_UserDataStruct*>(userDataPtr);
+    if (index < 0) {
+        return FMOD_ERR_INVALID_PARAM;
+    }
 
-    if(index == userData->attributesIndex)
+    RNBOWrapper *state = (RNBOWrapper *)dsp_state->plugindata;
+    const auto& userData = FMOD_RNBO_@PLUGIN_NAME@_UserData;
+    const size_t paramIndex = static_cast<size_t>(index);
+
+    if (paramIndex == userData.attributesIndex)
     {
-        if (state->multiChannelExpandable) {
-            for(size_t i(0); i < state->rnboObj.size(); i++) {
-                DispatchRNBOMessages(state->rnboObj[i].get(), data);
-            }
-        }
-        else
-            DispatchRNBOMessages(state->rnboObj[0].get(), data);
+        state->Update3DAttributes(static_cast<const FMOD_DSP_PARAMETER_3DATTRIBUTES*>(data), userData.attributeBitmap);
         return FMOD_OK;
     }
-    
-    else if(std::binary_search(userData->dataRefIndices.begin(), userData->dataRefIndices.end(), index))
+
+    if (paramIndex >= userData.firstDataRefParamIndex &&
+        paramIndex < userData.firstDataRefParamIndex + userData.numDataRefParams)
     {
-        char* decodedData = nullptr;
-        size_t decodedLengthInBytes = 0;
-        unsigned int channels = 0;
-        unsigned int sampleRate = 0;
-        if (state->DecodeAudio(data, length, decodedData, decodedLengthInBytes, channels, sampleRate))
-        {
-            bool mapped = false;
-            auto it = std::find(userData->dataRefIndices.begin(), userData->dataRefIndices.end(), index);
-            if (it != userData->dataRefIndices.end()) {
-                size_t dataRefIndex = std::distance(userData->dataRefIndices.begin(), it);
-                if(dataRefIndex < state->rnboObj[0]->getNumExternalDataRefs())
-                {
-                    state->SetExternalData(dataRefIndex, decodedData, decodedLengthInBytes, channels, sampleRate);
-                    mapped = true;
-                }
-            }
-            
-            if (!mapped) {
-                 delete[] reinterpret_cast<float*>(decodedData);
-            }
+        const size_t dataRefIndex = paramIndex - userData.firstDataRefParamIndex;
+        auto decodedAudio = RNBOWrapper::GetOrDecodeAudio(data, length);
+        if (decodedAudio) {
+            state->SetExternalData(dataRefIndex, decodedAudio);
         }
         return FMOD_OK;
     }
-    
 
     return FMOD_ERR_INVALID_PARAM;
 }
 
-FMOD_RESULT F_CALLBACK FMOD_RNBO_@PLUGIN_NAME@_dspgetparamdata(FMOD_DSP_STATE *dsp_state, int index, void ** /*value*/, unsigned int * /*length*/, char * /*valuestr*/)
+FMOD_RESULT F_CALLBACK FMOD_RNBO_@PLUGIN_NAME@_dspgetparamdata(FMOD_DSP_STATE * /*dsp_state*/, int /*index*/, void ** /*value*/, unsigned int * /*length*/, char * /*valuestr*/)
 {
-
     return FMOD_ERR_INVALID_PARAM;
 }
 
 FMOD_RESULT F_CALLBACK FMOD_RNBO_@PLUGIN_NAME@_sys_register(FMOD_DSP_STATE * /*state*/)
 {
-    FMOD_RNBO_@PLUGIN_NAME@_Running = true;
-    
+    if (!FMOD_RNBO_@PLUGIN_NAME@_Running) {
+        FMOD_RNBO_@PLUGIN_NAME@_Running = true;
+        RNBOWrapper::RegisterPluginSystem();
+    }
     return FMOD_OK;
 }
 
 FMOD_RESULT F_CALLBACK FMOD_RNBO_@PLUGIN_NAME@_sys_deregister(FMOD_DSP_STATE *state)
 {
-    FMOD_RNBO_@PLUGIN_NAME@_Running = false;
-    
+    if (FMOD_RNBO_@PLUGIN_NAME@_Running) {
+        FMOD_RNBO_@PLUGIN_NAME@_Running = false;
+        RNBOWrapper::DeregisterPluginSystem();
+    }
+
     if (state && state->plugindata) {
         RNBOWrapper *wrapper = (RNBOWrapper *)state->plugindata;
         wrapper->Reset();
     }
-    
+
     return FMOD_OK;
 }
 

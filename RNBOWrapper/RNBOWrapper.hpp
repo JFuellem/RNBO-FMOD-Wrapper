@@ -8,72 +8,82 @@
 #ifndef RNBOWrapper_hpp
 #define RNBOWrapper_hpp
 
-#define RNBO_SIMPLEENGINE
-
-#include <stdio.h>
-#include <vector>
-#include <map>
+#include <cstddef>
+#include <cstdint>
 #include <memory>
+#include <vector>
 
 #include "RNBO.h"
 #include "fmod.hpp"
+
+#include "RNBOAudioCache.hpp"
+#include "RNBOFMODHelpers.hpp"
 
 #ifdef RNBO_LEGACY_PATCHER_FACTORY
 namespace RNBO {
 class PlatformInterface;
 }
 #endif
-#include "dr_wav.h"
-#include "dr_mp3.h"
 
 #define MAX_CHANS 12
 
 class RNBOWrapper
 {
 public:
+#ifdef RNBO_LEGACY_PATCHER_FACTORY
+    using FactoryProviderPtr = RNBO::PatcherFactoryFunctionPtr (*)(RNBO::PlatformInterface*);
+#else
+    using FactoryProviderPtr = RNBO::PatcherFactoryFunctionPtr (*)();
+#endif
+
     std::vector<std::unique_ptr<RNBO::CoreObject>> rnboObj;
-    size_t isInstrument = 1;
+    FactoryProviderPtr factoryProvider = nullptr;
+
+    bool isInstrument = true;
     FMOD_BOOL inputsIdle = 0;
     FMOD_BOOL lastIdleState = 0;
     bool shouldGoIdle = false;
-    size_t timeStore = 0;
-    size_t tailLength = 0;
+    RNBO::MillisecondTime timeStore = 0.0;
+    float tailLength = 0.0f;
     int sampleRate = 48000;
-    
+    unsigned int allocatedBlockSize = 0;
+    bool isPrepared = false;
+
     bool multiChannelExpandable = false;
-    float* deInterleaveBuffer = nullptr;
-    float* interleaveBuffer = nullptr;
-    size_t lastChannelCount = -1;
-    
-    std::map<size_t, float*> mDataRefBuffers;
-    ~RNBOWrapper() {
+    RNBO::SampleValue* planarInputBuffer = nullptr;
+    RNBO::SampleValue* planarOutputBuffer = nullptr;
+    size_t allocatedInputSamples = 0;
+    size_t allocatedOutputSamples = 0;
+
+    FMOD_DSP_PARAMETER_3DATTRIBUTES last3DAttributes = {};
+    bool has3DAttributes = false;
+
+    std::vector<std::shared_ptr<const DecodedAudioBuffer>> dataRefBuffers;
+
+    ~RNBOWrapper()
+    {
         CleanupBuffers();
     }
 
-#ifdef RNBO_LEGACY_PATCHER_FACTORY
-    void Init(RNBO::PatcherFactoryFunctionPtr (*factoryProvider)(RNBO::PlatformInterface*));
-#else
-    void Init(RNBO::PatcherFactoryFunctionPtr (*factoryProvider)());
-#endif
+    void Init(FactoryProviderPtr provider, unsigned int initialBlockSize = 1024);
+    void EnsureChannelInstances(size_t requiredChannels, uint32_t attributeBitmap);
+    void EnsureProcessBuffers(size_t inputChannels, size_t outputChannels, unsigned int blockFrames);
+    void PrepareInstances(int targetSampleRate, unsigned int blockFrames);
+    void ResetState();
     void Reset();
     void CleanupBuffers();
+
     bool DecodeAudio(const void* data, size_t dataLength, char*& decodedData, size_t& decodedLengthInBytes, unsigned int& channels, unsigned int& sampleRate);
+    static std::shared_ptr<const DecodedAudioBuffer> GetOrDecodeAudio(const void* data, size_t dataLength);
+    static void RegisterPluginSystem();
+    static void DeregisterPluginSystem();
+
+    void SetExternalData(size_t dataRefIndex, const std::shared_ptr<const DecodedAudioBuffer>& audioBuffer);
     void SetExternalData(size_t dataRefIndex, char* data, size_t sizeInBytes, unsigned int channels, unsigned int sampleRate);
+    void Update3DAttributes(const FMOD_DSP_PARAMETER_3DATTRIBUTES* attributes, uint32_t attributeBitmap);
 
+private:
+    std::unique_ptr<RNBO::CoreObject> CreateCoreObject();
 };
-
-namespace RNBOFMODHelpers {
-
-bool CheckRNBOTag(const RNBO::CoreObject &obj, const char* tag);
-
-bool CheckAnyRNBOSystemTag(const RNBO::CoreObject &obj);
-
-void DispatchRNBOMessages(RNBO::CoreObject *obj, void* rawData);
-
-FMOD_SPEAKERMODE GetSpeakermode(const RNBO::Index& channels);
-    
-bool CheckIfOutputQuiet(float* outarray,size_t buffsize, size_t numchans);
-
-}
 
 #endif /* RNBOWrapper_hpp */

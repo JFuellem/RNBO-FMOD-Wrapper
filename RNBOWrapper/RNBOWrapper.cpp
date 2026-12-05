@@ -5,244 +5,279 @@
 //  Created by Jonas Füllemann on 19.01.24.
 //
 
-#define DR_WAV_IMPLEMENTATION
-#include "dr_wav.h"
-#define DR_MP3_IMPLEMENTATION
-#include "dr_mp3.h"
-
 #include "RNBOWrapper.hpp"
 
-void RNBOWrapper::Init(
-#ifdef RNBO_LEGACY_PATCHER_FACTORY
-    RNBO::PatcherFactoryFunctionPtr (*factoryProvider)(RNBO::PlatformInterface*)
-#else
-    RNBO::PatcherFactoryFunctionPtr (*factoryProvider)()
-#endif
-)
+#include <algorithm>
+
+namespace {
+
+inline bool VectorChanged(const FMOD_VECTOR& previous, const FMOD_VECTOR& current)
 {
-    size_t c(0);
-    do
-    {
+    return previous.x != current.x || previous.y != current.y || previous.z != current.z;
+}
+
+} // namespace
+
+std::unique_ptr<RNBO::CoreObject> RNBOWrapper::CreateCoreObject()
+{
 #ifdef RNBO_LEGACY_PATCHER_FACTORY
-        auto patcherInterface = factoryProvider(RNBO::Platform::get())();
+    auto patcherInterface = factoryProvider(RNBO::Platform::get())();
 #else
-        auto patcherInterface = factoryProvider()();
+    auto patcherInterface = factoryProvider()();
 #endif
-        rnboObj.push_back(std::unique_ptr<RNBO::CoreObject>(new RNBO::CoreObject(
-            RNBO::UniquePtr<RNBO::PatcherInterface>(patcherInterface))));
-        c++;
-    } while (multiChannelExpandable && c<MAX_CHANS);
+    return std::unique_ptr<RNBO::CoreObject>(
+        new RNBO::CoreObject(RNBO::UniquePtr<RNBO::PatcherInterface>(patcherInterface)));
+}
+
+void RNBOWrapper::Init(FactoryProviderPtr provider, unsigned int initialBlockSize)
+{
+    factoryProvider = provider;
+    if (!factoryProvider) {
+        return;
+    }
+
+    const unsigned int startBlockSize = initialBlockSize > 0 ? initialBlockSize : 1024u;
+    rnboObj.reserve(multiChannelExpandable ? 2 : 1);
+    rnboObj.push_back(CreateCoreObject());
+
+    PrepareInstances(sampleRate, startBlockSize);
+
+    const size_t numDataRefs = RNBOFMODHelpers::GetNumExternalDataRefs(*rnboObj[0]);
+    dataRefBuffers.resize(numDataRefs);
+
+    if (multiChannelExpandable) {
+        EnsureProcessBuffers(2, 2, startBlockSize);
+    } else {
+        const size_t inputChannels = static_cast<size_t>(rnboObj[0]->getNumInputChannels());
+        const size_t outputChannels = static_cast<size_t>(rnboObj[0]->getNumOutputChannels());
+        EnsureProcessBuffers(inputChannels, outputChannels, startBlockSize);
+    }
+}
+
+void RNBOWrapper::EnsureChannelInstances(size_t requiredChannels, uint32_t attributeBitmap)
+{
+    if (!multiChannelExpandable || !factoryProvider) {
+        return;
+    }
+
+    const size_t targetInstances = std::min<size_t>(requiredChannels, MAX_CHANS);
+    if (rnboObj.size() >= targetInstances || rnboObj.empty()) {
+        return;
+    }
+
+    rnboObj.reserve(targetInstances);
+    RNBO::CoreObject& primaryObj = *rnboObj[0];
+    const RNBO::ParameterIndex parameterCount = primaryObj.getNumParameters();
+    const unsigned int blockFrames = allocatedBlockSize > 0 ? allocatedBlockSize : 1024u;
+
+    while (rnboObj.size() < targetInstances) {
+        std::unique_ptr<RNBO::CoreObject> channelObj = CreateCoreObject();
+        while (!channelObj->prepareToProcess(sampleRate, blockFrames)) {}
+
+        for (RNBO::ParameterIndex paramIndex = 0; paramIndex < parameterCount; ++paramIndex) {
+            channelObj->setParameterValue(paramIndex, primaryObj.getParameterValue(paramIndex));
+        }
+
+        for (size_t dataRefIndex = 0; dataRefIndex < dataRefBuffers.size(); ++dataRefIndex) {
+            const auto& audioBuffer = dataRefBuffers[dataRefIndex];
+            if (audioBuffer && audioBuffer->samples) {
+                const char* dataRefId = RNBOFMODHelpers::GetExternalDataId(primaryObj, dataRefIndex);
+                if (dataRefId) {
+                    RNBOFMODHelpers::BindExternalDataToObject(
+                        *channelObj,
+                        dataRefIndex,
+                        dataRefId,
+                        reinterpret_cast<char*>(audioBuffer->samples),
+                        audioBuffer->sizeInBytes,
+                        audioBuffer->channels,
+                        audioBuffer->sampleRate);
+                }
+            }
+        }
+
+        if (has3DAttributes && attributeBitmap != 0) {
+            RNBOFMODHelpers::DispatchRNBOMessagesFiltered(channelObj.get(), &last3DAttributes, attributeBitmap);
+        }
+
+        rnboObj.push_back(std::move(channelObj));
+    }
+}
+
+void RNBOWrapper::EnsureProcessBuffers(size_t inputChannels, size_t outputChannels, unsigned int blockFrames)
+{
+    const bool needsPlanarInput = inputChannels > 1 || (inputChannels == 1 && sizeof(RNBO::SampleValue) != sizeof(float));
+    const bool needsPlanarOutput = outputChannels > 1 || (outputChannels == 1 && sizeof(RNBO::SampleValue) != sizeof(float));
+
+    if (needsPlanarInput) {
+        const size_t requiredInputSamples = inputChannels * static_cast<size_t>(blockFrames);
+        if (requiredInputSamples > allocatedInputSamples) {
+            delete[] planarInputBuffer;
+            planarInputBuffer = new RNBO::SampleValue[requiredInputSamples];
+            allocatedInputSamples = requiredInputSamples;
+        }
+    }
+
+    if (needsPlanarOutput) {
+        const size_t requiredOutputSamples = outputChannels * static_cast<size_t>(blockFrames);
+        if (requiredOutputSamples > allocatedOutputSamples) {
+            delete[] planarOutputBuffer;
+            planarOutputBuffer = new RNBO::SampleValue[requiredOutputSamples];
+            allocatedOutputSamples = requiredOutputSamples;
+        }
+    }
+}
+
+void RNBOWrapper::PrepareInstances(int targetSampleRate, unsigned int blockFrames)
+{
+    if (isPrepared && targetSampleRate == sampleRate && blockFrames <= allocatedBlockSize) {
+        return;
+    }
+
+    sampleRate = targetSampleRate;
+    if (blockFrames > allocatedBlockSize) {
+        allocatedBlockSize = blockFrames;
+    }
+
+    for (size_t index = 0; index < rnboObj.size(); ++index) {
+        while (!rnboObj[index]->prepareToProcess(sampleRate, allocatedBlockSize)) {}
+    }
+
+    isPrepared = true;
 }
 
 void RNBOWrapper::CleanupBuffers()
 {
-    if (deInterleaveBuffer) {
-        delete[] deInterleaveBuffer;
-        deInterleaveBuffer = nullptr;
-    }
-    
-    if (interleaveBuffer) {
-        delete[] interleaveBuffer;
-        interleaveBuffer = nullptr;
-    }
+    delete[] planarInputBuffer;
+    planarInputBuffer = nullptr;
+    allocatedInputSamples = 0;
 
-    for (auto const& entry : mDataRefBuffers) {
-        delete[] entry.second;
-    }
-    mDataRefBuffers.clear();
+    delete[] planarOutputBuffer;
+    planarOutputBuffer = nullptr;
+    allocatedOutputSamples = 0;
+
+    dataRefBuffers.clear();
+}
+
+void RNBOWrapper::ResetState()
+{
+    shouldGoIdle = false;
+    inputsIdle = 0;
+    lastIdleState = 0;
+    timeStore = rnboObj.empty() ? 0.0 : rnboObj[0]->getCurrentTime();
 }
 
 void RNBOWrapper::Reset()
 {
     shouldGoIdle = false;
     inputsIdle = 0;
-    
+    lastIdleState = 0;
+    timeStore = 0.0;
+    allocatedBlockSize = 0;
+    isPrepared = false;
+    has3DAttributes = false;
+
     rnboObj.clear();
-    
     CleanupBuffers();
-    
-    lastChannelCount = -1;
 }
 
-bool RNBOWrapper::DecodeAudio(const void* data, size_t dataLength, char*& decodedData, size_t& decodedLengthInBytes, unsigned int& channels, unsigned int& sampleRate)
+bool RNBOWrapper::DecodeAudio(const void* data, size_t dataLength, char*& decodedData, size_t& decodedLengthInBytes, unsigned int& channels, unsigned int& sampleRateOut)
 {
-    // decodedData ownership transfers to the caller.
-    drwav wav;
-    if (drwav_init_memory(&wav, data, dataLength, NULL)) {
-        drwav_uint64 frameCount = wav.totalPCMFrameCount;
-        channels = wav.channels;
-        sampleRate = wav.sampleRate;
-        drwav_uint64 totalSampleCount = frameCount * channels;
-        float* pcmData = new float[totalSampleCount];
-        
-        drwav_read_pcm_frames_f32(&wav, frameCount, pcmData);
-        
-        drwav_uninit(&wav);
-        
-        decodedData = reinterpret_cast<char*>(pcmData);
-        decodedLengthInBytes = totalSampleCount * sizeof(float);
-        return true;
-    }
-    drmp3 mp3;
-    if (drmp3_init_memory(&mp3, data, dataLength, NULL)) {
-        drmp3_uint64 pcmFrameCount = drmp3_get_pcm_frame_count(&mp3);
-        channels = mp3.channels;
-        sampleRate = mp3.sampleRate;
-        drmp3_uint64 totalSampleCount = pcmFrameCount * channels;
-        float* pcmData = new float[totalSampleCount];
-        
-        drmp3_read_pcm_frames_f32(&mp3, pcmFrameCount, pcmData);
-        
-        drmp3_uninit(&mp3);
-        
-        decodedData = reinterpret_cast<char*>(pcmData);
-        decodedLengthInBytes = totalSampleCount * sizeof(float);
-        return true;
-    }
-
-    return false;
+    return RNBOAudioCache::DecodeCopy(data, dataLength, decodedData, decodedLengthInBytes, channels, sampleRateOut);
 }
 
-void RNBOWrapper::SetExternalData(size_t dataRefIndex, char* data, size_t sizeInBytes, unsigned int channels, unsigned int sampleRate)
+std::shared_ptr<const DecodedAudioBuffer> RNBOWrapper::GetOrDecodeAudio(const void* data, size_t dataLength)
 {
-    if (mDataRefBuffers.count(dataRefIndex)) {
-        delete[] mDataRefBuffers[dataRefIndex];
-        mDataRefBuffers.erase(dataRefIndex);
+    return RNBOAudioCache::GetOrDecode(data, dataLength);
+}
+
+void RNBOWrapper::RegisterPluginSystem()
+{
+    RNBOAudioCache::RegisterPluginSystem();
+}
+
+void RNBOWrapper::DeregisterPluginSystem()
+{
+    RNBOAudioCache::DeregisterPluginSystem();
+}
+
+void RNBOWrapper::SetExternalData(size_t dataRefIndex, const std::shared_ptr<const DecodedAudioBuffer>& audioBuffer)
+{
+    if (!audioBuffer || !audioBuffer->samples || rnboObj.empty()) {
+        return;
     }
-    mDataRefBuffers[dataRefIndex] = reinterpret_cast<float*>(data);
-    
-    if (rnboObj.empty()) return;
-    const char* dataRefId = rnboObj[0]->getExternalDataId(static_cast<int>(dataRefIndex));
-    RNBO::Float32AudioBuffer bufferType(channels, sampleRate);
-    for(size_t i = 0; i < rnboObj.size(); i++) {
-        // mDataRefBuffers owns the shared data; RNBO must not free it.
-        rnboObj[i]->setExternalData(dataRefId, data, sizeInBytes, bufferType, nullptr);
+
+    if (dataRefIndex >= dataRefBuffers.size()) {
+        dataRefBuffers.resize(dataRefIndex + 1);
+    }
+    dataRefBuffers[dataRefIndex] = audioBuffer;
+
+    const char* dataRefId = RNBOFMODHelpers::GetExternalDataId(*rnboObj[0], dataRefIndex);
+    if (!dataRefId) {
+        return;
+    }
+
+    for (size_t instanceIndex = 0; instanceIndex < rnboObj.size(); ++instanceIndex) {
+        RNBOFMODHelpers::BindExternalDataToObject(
+            *rnboObj[instanceIndex],
+            dataRefIndex,
+            dataRefId,
+            reinterpret_cast<char*>(audioBuffer->samples),
+            audioBuffer->sizeInBytes,
+            audioBuffer->channels,
+            audioBuffer->sampleRate);
     }
 }
 
-namespace RNBOFMODHelpers
+void RNBOWrapper::SetExternalData(size_t dataRefIndex, char* data, size_t sizeInBytes, unsigned int channels, unsigned int sampleRateIn)
 {
-    bool CheckRNBOTag(const RNBO::CoreObject &obj, const char* tag)
-    {
-        return strcmp(obj.resolveTag(RNBO::TAG(tag)), tag) == 0;
+    auto ownedBuffer = RNBOAudioCache::WrapOwnedArray(
+        reinterpret_cast<float*>(data),
+        sizeInBytes,
+        channels,
+        sampleRateIn);
+    SetExternalData(dataRefIndex, ownedBuffer);
+}
+
+void RNBOWrapper::Update3DAttributes(const FMOD_DSP_PARAMETER_3DATTRIBUTES* attributes, uint32_t attributeBitmap)
+{
+    if (!attributes || attributeBitmap == 0 || rnboObj.empty()) {
+        return;
     }
 
-    bool CheckAnyRNBOSystemTag(const RNBO::CoreObject &obj)
-    {
-        return (CheckRNBOTag(obj, "rel_pos") || CheckRNBOTag(obj, "rel_vel") ||
-                CheckRNBOTag(obj, "rel_forw") || CheckRNBOTag(obj, "rel_up") ||
-                CheckRNBOTag(obj, "abs_pos") || CheckRNBOTag(obj, "abs_vel") ||
-                CheckRNBOTag(obj, "abs_forw") || CheckRNBOTag(obj, "abs_up"));
+    uint32_t changedMask = 0;
+    if (!has3DAttributes) {
+        changedMask = attributeBitmap;
+    } else {
+        if ((attributeBitmap & RNBOAttribute_RelPos) && VectorChanged(last3DAttributes.relative.position, attributes->relative.position))
+            changedMask |= RNBOAttribute_RelPos;
+        if ((attributeBitmap & RNBOAttribute_RelVel) && VectorChanged(last3DAttributes.relative.velocity, attributes->relative.velocity))
+            changedMask |= RNBOAttribute_RelVel;
+        if ((attributeBitmap & RNBOAttribute_RelForw) && VectorChanged(last3DAttributes.relative.forward, attributes->relative.forward))
+            changedMask |= RNBOAttribute_RelForw;
+        if ((attributeBitmap & RNBOAttribute_RelUp) && VectorChanged(last3DAttributes.relative.up, attributes->relative.up))
+            changedMask |= RNBOAttribute_RelUp;
+        if ((attributeBitmap & RNBOAttribute_AbsPos) && VectorChanged(last3DAttributes.absolute.position, attributes->absolute.position))
+            changedMask |= RNBOAttribute_AbsPos;
+        if ((attributeBitmap & RNBOAttribute_AbsVel) && VectorChanged(last3DAttributes.absolute.velocity, attributes->absolute.velocity))
+            changedMask |= RNBOAttribute_AbsVel;
+        if ((attributeBitmap & RNBOAttribute_AbsForw) && VectorChanged(last3DAttributes.absolute.forward, attributes->absolute.forward))
+            changedMask |= RNBOAttribute_AbsForw;
+        if ((attributeBitmap & RNBOAttribute_AbsUp) && VectorChanged(last3DAttributes.absolute.up, attributes->absolute.up))
+            changedMask |= RNBOAttribute_AbsUp;
     }
 
-    void DispatchRNBOMessages(RNBO::CoreObject *obj, void* rawData)
-    {
-        FMOD_DSP_PARAMETER_3DATTRIBUTES* param = (FMOD_DSP_PARAMETER_3DATTRIBUTES*)rawData;
-        if(CheckRNBOTag(*obj, "rel_pos"))
-        {
-            auto posList = RNBO::make_unique<RNBO::list>();
-            posList->push(param->relative.position.x);
-            posList->push(param->relative.position.y);
-            posList->push(param->relative.position.z);
-            obj->sendMessage(RNBO::TAG("rel_pos"), std::move(posList), RNBO::TAG(""));
-        }
-        if(CheckRNBOTag(*obj, "rel_vel"))
-        {
-            auto posList = RNBO::make_unique<RNBO::list>();
-            posList->push(param->relative.velocity.x);
-            posList->push(param->relative.velocity.y);
-            posList->push(param->relative.velocity.z);
-            obj->sendMessage(RNBO::TAG("rel_vel"), std::move(posList), RNBO::TAG(""));
-        }
-        if(CheckRNBOTag(*obj, "rel_forw"))
-        {
-            auto posList = RNBO::make_unique<RNBO::list>();
-            posList->push(param->relative.forward.x);
-            posList->push(param->relative.forward.y);
-            posList->push(param->relative.forward.z);
-            obj->sendMessage(RNBO::TAG("rel_forw"), std::move(posList), RNBO::TAG(""));
-        }
-        if(CheckRNBOTag(*obj, "rel_up"))
-        {
-            auto posList = RNBO::make_unique<RNBO::list>();
-            posList->push(param->relative.up.x);
-            posList->push(param->relative.up.y);
-            posList->push(param->relative.up.z);
-            obj->sendMessage(RNBO::TAG("rel_up"), std::move(posList), RNBO::TAG(""));
-        }
-        if(CheckRNBOTag(*obj, "abs_pos"))
-        {
-            auto posList = RNBO::make_unique<RNBO::list>();
-            posList->push(param->absolute.position.x);
-            posList->push(param->absolute.position.y);
-            posList->push(param->absolute.position.z);
-            obj->sendMessage(RNBO::TAG("abs_pos"), std::move(posList), RNBO::TAG(""));
-        }
-        if(CheckRNBOTag(*obj, "abs_vel"))
-        {
-            auto posList = RNBO::make_unique<RNBO::list>();
-            posList->push(param->absolute.velocity.x);
-            posList->push(param->absolute.velocity.y);
-            posList->push(param->absolute.velocity.z);
-            obj->sendMessage(RNBO::TAG("abs_vel"), std::move(posList), RNBO::TAG(""));
-        }
-        if(CheckRNBOTag(*obj, "abs_forw"))
-        {
-            auto posList = RNBO::make_unique<RNBO::list>();
-            posList->push(param->absolute.forward.x);
-            posList->push(param->absolute.forward.y);
-            posList->push(param->absolute.forward.z);
-            obj->sendMessage(RNBO::TAG("abs_forw"), std::move(posList), RNBO::TAG(""));
-        }
-        if(CheckRNBOTag(*obj, "abs_up"))
-        {
-            auto posList = RNBO::make_unique<RNBO::list>();
-            posList->push(param->absolute.up.x);
-            posList->push(param->absolute.up.y);
-            posList->push(param->absolute.up.z);
-            obj->sendMessage(RNBO::TAG("abs_up"), std::move(posList), RNBO::TAG(""));
-        }
+    last3DAttributes = *attributes;
+    has3DAttributes = true;
+
+    if (changedMask == 0) {
+        return;
     }
 
-    FMOD_SPEAKERMODE GetSpeakermode(const RNBO::Index& channels)
-    {
-        switch(channels)
-        {
-            case 1:
-                return FMOD_SPEAKERMODE_MONO;
-                break;
-            case 2:
-                return FMOD_SPEAKERMODE_STEREO;
-                break;
-            case 4:
-                return FMOD_SPEAKERMODE_QUAD;
-                break;
-            case 5:
-                return FMOD_SPEAKERMODE_SURROUND;
-                break;
-            case 6:
-                return FMOD_SPEAKERMODE_5POINT1;
-                break;
-            case 8:
-                return FMOD_SPEAKERMODE_7POINT1;
-                break;
-            case 12:
-                return FMOD_SPEAKERMODE_7POINT1POINT4;
-                break;
-            default:
-                return FMOD_SPEAKERMODE_DEFAULT;
-                break;
+    if (multiChannelExpandable) {
+        for (size_t instanceIndex = 0; instanceIndex < rnboObj.size(); ++instanceIndex) {
+            RNBOFMODHelpers::DispatchRNBOMessagesFiltered(rnboObj[instanceIndex].get(), attributes, changedMask);
         }
-    }
-
-    bool CheckIfOutputQuiet(float* outarray,size_t buffsize, size_t numchans)
-    {
-        buffsize *= numchans;
-        for (size_t i = 0; i< buffsize;i++)
-        {
-            if (abs(outarray[i]) > 1e-9)
-                return false;
-        }
-        return true;
+    } else {
+        RNBOFMODHelpers::DispatchRNBOMessagesFiltered(rnboObj[0].get(), attributes, changedMask);
     }
 }

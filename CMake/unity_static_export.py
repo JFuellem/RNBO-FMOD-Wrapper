@@ -76,8 +76,15 @@ def _plugin_meta(enabled: bool) -> str:
     )
 
 
-def _unity_build_header(legacy_factory: bool) -> str:
+def _unity_build_header(legacy_factory: bool, use_float32: bool = True) -> str:
     legacy = "#define RNBO_LEGACY_PATCHER_FACTORY 1\n" if legacy_factory else ""
+    float32 = (
+        "#ifndef RNBO_USE_FLOAT32\n"
+        "#define RNBO_USE_FLOAT32\n"
+        "#endif\n\n"
+        if use_float32
+        else ""
+    )
     return textwrap.dedent(
         f"""\
         #pragma once
@@ -110,8 +117,12 @@ def _unity_build_header(legacy_factory: bool) -> str:
         #define DR_MP3_NO_STDIO
         #endif
 
-        {legacy}"""
-    )
+        #ifndef DR_MP3_FLOAT_OUTPUT
+        #define DR_MP3_FLOAT_OUTPUT
+        #endif
+
+        """
+    ) + float32 + legacy
 
 
 def _runtime_readme() -> str:
@@ -290,8 +301,16 @@ def export_bundle(args: argparse.Namespace) -> None:
     plugin_extras.append((Path(args.generated), "RNBO_FMOD.cpp"))
 
     runtime_extras: list[tuple[Path, str]] = []
-    runtime_extras.append((Path(args.wrapper_dir) / "RNBOWrapper.cpp", "RNBOWrapper.cpp"))
-    runtime_extras.append((Path(args.wrapper_dir) / "RNBOWrapper.hpp", "RNBOWrapper.hpp"))
+    wrapper_dir = Path(args.wrapper_dir)
+    for wrapper_file in (
+        "RNBOAudioCache.cpp",
+        "RNBOAudioCache.hpp",
+        "RNBOFMODHelpers.cpp",
+        "RNBOFMODHelpers.hpp",
+        "RNBOWrapper.cpp",
+        "RNBOWrapper.hpp",
+    ):
+        runtime_extras.append((wrapper_dir / wrapper_file, wrapper_file))
     decoder_dir = Path(args.decoder_dir)
     for name in ("dr_wav.h", "dr_mp3.h"):
         src = decoder_dir / name
@@ -356,12 +375,14 @@ def export_bundle(args: argparse.Namespace) -> None:
     _write(fmod_out / FMOD_INC_MARKER, "#pragma once\n")
     _write(fmod_out / "README.md", _fmod_readme())
 
-    _write(runtime_out / "RNBO_UnityBuild.h", _unity_build_header(args.legacy_factory))
+    _write(runtime_out / "RNBO_UnityBuild.h", _unity_build_header(args.legacy_factory, not args.no_float32))
     _write(
         runtime_out / RUNTIME_AMALG,
         textwrap.dedent(
             f"""\
             #include "RNBO_UnityBuild.h"
+            #include "RNBOAudioCache.inc.h"
+            #include "RNBOFMODHelpers.inc.h"
             #include "RNBOWrapper.inc.h"
             #include "RNBO.inc.h"
             """
@@ -408,6 +429,7 @@ def main() -> None:
     parser.add_argument("--decoder-dir", required=True)
     parser.add_argument("--fmod-inc", required=True)
     parser.add_argument("--legacy-factory", action="store_true")
+    parser.add_argument("--no-float32", action="store_true")
     export_bundle(parser.parse_args())
 
 
